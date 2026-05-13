@@ -522,9 +522,40 @@ private:
                     auto is_non_literal = [&](char c) {
                         return NON_LITERAL_SET.find(c) != NON_LITERAL_SET.end();
                     };
+                    // Map regex character-class escapes to GBNF character classes.
+                    // GBNF string literals do not accept `\d` / `\s` / `\w` as valid
+                    // escape sequences (only \r \n \t \" \\ \x.. \u....), so emitting
+                    // them as part of a literal produces an "unknown escape" grammar
+                    // parse error, which silently drops the grammar and lets the
+                    // model decode unconstrained. Translate to non-literal char
+                    // class rules instead.
+                    static const std::unordered_map<char, std::string> CHAR_CLASS_ESCAPES = {
+                        {'d', "[0-9]"},
+                        {'D', "[^0-9]"},
+                        {'s', "[ \\t\\n\\r]"},
+                        {'S', "[^ \\t\\n\\r]"},
+                        {'w', "[a-zA-Z0-9_]"},
+                        {'W', "[^a-zA-Z0-9_]"},
+                    };
                     while (i < length) {
                         if (sub_pattern[i] == '\\' && i < length - 1) {
                             char next = sub_pattern[i + 1];
+                            auto cc_it = CHAR_CLASS_ESCAPES.find(next);
+                            if (cc_it != CHAR_CLASS_ESCAPES.end()) {
+                                if (!literal.empty()) {
+                                    seq.emplace_back(literal, true);
+                                    literal.clear();
+                                }
+                                seq.emplace_back(cc_it->second, false);
+                                i += 2;
+                                break; // re-enter outer loop so trailing quantifiers attach to this rule
+                            }
+                            if (next == 'b' || next == 'B') {
+                                // Word-boundary assertions have no GBNF equivalent — drop and warn
+                                _warnings.push_back(std::string("Regex anchor '\\") + next + "' is not supported by GBNF; dropped");
+                                i += 2;
+                                continue;
+                            }
                             if (ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS.find(next) != ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS.end()) {
                                 i++;
                                 literal += sub_pattern[i];
