@@ -1452,6 +1452,37 @@ json convert_responses_to_chatcmpl(const json & response_body) {
         chatcmpl_body["max_tokens"] = response_body["max_output_tokens"];
     }
 
+    // Translate Responses API `text.format` -> Chat Completions `response_format`.
+    // Without this, JSON-Schema constrained Responses calls bypass the GBNF grammar
+    // pipeline and the sampler decodes unconstrained. Note that the Responses API
+    // places `schema` directly under `text.format` (one level shallower than Chat
+    // Completions' `response_format.json_schema.schema`). The `strict` field is
+    // preserved when present but never gates grammar generation: as long as a schema
+    // exists, downstream task setup compiles it into a grammar.
+    if (response_body.contains("text")) {
+        chatcmpl_body.erase("text");
+        const json & text = response_body.at("text");
+        if (text.is_object() && text.contains("format")) {
+            const json & format = text.at("format");
+            if (format.is_object()) {
+                const std::string format_type = json_value(format, "type", std::string());
+                if (format_type == "json_schema") {
+                    json json_schema_obj = json::object();
+                    if (format.contains("name"))        json_schema_obj["name"]        = format.at("name");
+                    if (format.contains("schema"))      json_schema_obj["schema"]      = format.at("schema");
+                    if (format.contains("strict"))      json_schema_obj["strict"]      = format.at("strict");
+                    if (format.contains("description")) json_schema_obj["description"] = format.at("description");
+                    chatcmpl_body["response_format"] = json {
+                        {"type",        "json_schema"},
+                        {"json_schema", json_schema_obj},
+                    };
+                } else if (format_type == "json_object") {
+                    chatcmpl_body["response_format"] = json {{"type", "json_object"}};
+                }
+            }
+        }
+    }
+
     return chatcmpl_body;
 }
 
